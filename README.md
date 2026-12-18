@@ -217,3 +217,139 @@ Create one Grafana alert rule:
 5. HPA is not required in this Set B paper.
 6. Use the cluster's default StorageClass for PVC provisioning where available. If dynamic provisioning is unavailable, assess the PVC manifest and documented storage limitation fairly.
 7. Award marks for working, verifiable configurations rather than the mere presence of YAML files.
+
+---
+
+# Submission & Implementation Documentation
+
+| Field | Value |
+|---|---|
+| **Student Name** | Avesh |
+| **University Roll Number** | `202401100400060` |
+| **Forked Repository** | https://github.com/Avesh2707/SSED-ESE-Set-B |
+| **Upstream Repository** | https://github.com/atindeRR/SSED-ESE-Set-B |
+| **Backend Docker Image** | `avesh2707/food-backend:1.0.0` (https://hub.docker.com/r/avesh2707/food-backend) |
+| **Frontend Docker Image** | `avesh2707/food-frontend:1.0.0` (https://hub.docker.com/r/avesh2707/food-frontend) |
+| **Kubernetes Cluster** | `kind-bookstore-cluster` (Kubernetes `v1.37.0`) |
+| **Application Namespace** | `food-ordering` |
+| **Monitoring Namespace** | `food-monitoring` (isolated from prior projects) |
+| **Evidence PDF** | [Set-B-Practical-Evidence.pdf](Set-B-Practical-Evidence.pdf) |
+
+---
+
+## Q1 Setup, Commands & Verification
+
+### 1. Build & Push Multi-Stage Docker Images
+
+```powershell
+# Build backend (Maven 3.9.9 JDK 17 -> Temurin 17 JRE Alpine, non-root user)
+docker build -t avesh2707/food-backend:1.0.0 -t avesh2707/food-backend:latest ./backend
+
+# Build frontend (Node 20 Angular 18 -> Nginx 1.27 Alpine)
+docker build -t avesh2707/food-frontend:1.0.0 -t avesh2707/food-frontend:latest ./frontend
+
+# Push to Docker Hub
+docker push avesh2707/food-backend:1.0.0
+docker push avesh2707/food-backend:latest
+docker push avesh2707/food-frontend:1.0.0
+docker push avesh2707/food-frontend:latest
+```
+
+### 2. Deploy to Kubernetes (`food-ordering` Namespace)
+
+```powershell
+kubectl apply -f k8s/
+kubectl rollout status deployment/mysql -n food-ordering --timeout=300s
+kubectl rollout status deployment/backend -n food-ordering --timeout=300s
+kubectl rollout status deployment/frontend -n food-ordering --timeout=120s
+kubectl get pods,svc,pvc,cm,secret,ingress -n food-ordering -o wide
+```
+
+### 3. Access & Verify Application Connectivity
+
+```powershell
+# Port-forward frontend service
+kubectl port-forward -n food-ordering svc/frontend 18080:80
+```
+
+- **Frontend URL:** `http://127.0.0.1:18080/` (Cluster NodePort: `30180`; Ingress host manifest: `food.local`)
+- **API & Health Endpoints (proxied via Nginx):**
+  - Menu: `GET http://127.0.0.1:18080/api/menu`
+  - Demo Order (persisted to MySQL `food_orders` table): `POST http://127.0.0.1:18080/api/orders`
+  - Order History: `GET http://127.0.0.1:18080/api/orders`
+  - Health / Probes: `GET http://127.0.0.1:18080/health` and `GET http://127.0.0.1:18080/actuator/health`
+
+---
+
+## Q2 Monitoring, Dashboarding & Alerting Setup
+
+### 1. Deploy Isolated Monitoring Stack (`food-monitoring` Namespace)
+
+```powershell
+kubectl apply -f k8s/monitoring/
+kubectl rollout status deployment/food-kube-state-metrics -n food-monitoring --timeout=120s
+kubectl rollout status deployment/food-prometheus -n food-monitoring --timeout=120s
+kubectl rollout status deployment/food-grafana -n food-monitoring --timeout=120s
+kubectl get pods,svc -n food-monitoring -o wide
+```
+
+- **Prometheus URL:** `kubectl port-forward -n food-monitoring svc/food-prometheus 19090:9090` -> `http://127.0.0.1:19090` (Targets: `http://127.0.0.1:19090/targets`)
+- **Grafana URL:** `kubectl port-forward -n food-monitoring svc/food-grafana 13000:3000` -> `http://127.0.0.1:13000`
+- **Spring Boot Metrics:** `http://127.0.0.1:18080/actuator/prometheus`
+- **Prometheus Config:** [prometheus/prometheus.yml](prometheus/prometheus.yml) scrapes `backend.food-ordering.svc.cluster.local:8080/actuator/prometheus` and `food-kube-state-metrics.food-monitoring.svc.cluster.local:8080/metrics` every `15s`.
+
+### 2. PromQL Queries & Explanations
+
+1. **HTTP Request Rate:**
+   ```promql
+   sum(rate(http_server_requests_seconds_count[5m]))
+   ```
+   Computes total per-second HTTP request throughput across all backend routes and response codes over a 5-minute rate window.
+
+2. **95th Percentile HTTP Response Latency:**
+   ```promql
+   histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))
+   ```
+   Aggregates cumulative Micrometer histogram buckets (`management.metrics.distribution.percentiles-histogram.http.server.requests=true`) across labels by `le` and interpolates the 95th percentile latency in seconds.
+
+3. **HTTP 5xx Response Rate:**
+   ```promql
+   sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+   ```
+   Tracks per-second server error rate (`5xx`). Returns an empty vector when zero `5xx` errors exist (Grafana panel uses `or vector(0)` so `0 req/s` renders continuously).
+
+4. **Backend Pod Readiness (Grafana Panel 4):**
+   ```promql
+   sum(kube_pod_status_ready{namespace="food-ordering", pod=~"backend-.*", condition="true"})
+   ```
+
+### 3. Grafana Dashboard & Alert Rule Exports
+
+- **Dashboard JSON:** [monitoring/grafana-dashboard.json](monitoring/grafana-dashboard.json) (`Food Ordering Application Performance` — 4 panels)
+- **Alert Rule JSON:** [monitoring/grafana-alert-rule.json](monitoring/grafana-alert-rule.json) (`High P95 HTTP Latency (>1s for 2m)`)
+  - **Evaluation Interval:** `30s`, **Pending Period (`for`):** `2m`
+  - **Condition (`C`):** `$A > 1 && $B > 0.05`, where `$A` is P95 latency (`histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))`) and `$B` is minimum request rate (`sum(rate(http_server_requests_seconds_count[5m]))`).
+  - **False-Alert Prevention:** Requiring `$B > 0.05` req/s plus `noDataState: OK` and `execErrState: OK` prevents `NaN` or low-sample noise from triggering alerts during idle/zero-traffic periods.
+
+### 4. Reproducing the Alert Firing Test
+
+```powershell
+# Send controlled slow requests (>1s) for ~2.5 minutes so P95 > 1s for 2 consecutive minutes
+1..115 | ForEach-Object { Invoke-RestMethod "http://127.0.0.1:18080/api/menu?delayMs=1500" | Out-Null }
+```
+
+Observed transition: `inactive` (`P95 = 0.334s`) -> `pending` (`P95 = 1.684s–1.757s`) -> `firing` (`P95 = 1.759s` at `+152s`).
+
+### 5. Evidence Screenshots & PDF
+
+- `screenshots/01-frontend-app-order.png` — Angular UI & persisted demo order confirmation
+- `screenshots/02-actuator-prometheus.png` — `/actuator/prometheus` endpoint
+- `screenshots/03-prometheus-targets.png` — Prometheus targets `UP`
+- `screenshots/04-promql-query1-request-rate.png` — PromQL Query 1
+- `screenshots/05-promql-query2-p95-latency.png` — PromQL Query 2
+- `screenshots/06-promql-query3-5xx-rate.png` — PromQL Query 3
+- `screenshots/07-grafana-dashboard.png` — Grafana 4-panel dashboard
+- `screenshots/08-grafana-alert-firing.png` — Grafana alerting view (`1 firing`)
+- `screenshots/09-grafana-alert-rule-detail.png` — Alert rule evaluation details
+- `Set-B-Practical-Evidence.pdf` — Complete compiled practical evidence report
+
