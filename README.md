@@ -255,14 +255,21 @@ docker push avesh2707/food-frontend:1.0.0
 docker push avesh2707/food-frontend:latest
 ```
 
-### 2. Deploy to Kubernetes (`food-ordering` Namespace)
+### 2. Configure Secrets & Deploy to Kubernetes (`food-ordering` Namespace)
+
+`k8s/02-secret.yaml` is a sanitized template with placeholder values only. Populate a local gitignored `.env` and create `mysql-secret` using the provided script before deploying:
 
 ```powershell
-kubectl apply -f k8s/
+Copy-Item .env.example .env
+# Edit .env with strong MYSQL_PASSWORD and MYSQL_ROOT_PASSWORD
+powershell -ExecutionPolicy Bypass -File .\scripts\create-k8s-secret.ps1
+# (Or on Linux/macOS/Git Bash: ./scripts/create-k8s-secret.sh)
+
+kubectl apply -f k8s/00-namespace.yaml -f k8s/01-configmap.yaml -f k8s/03-database-pvc.yaml -f k8s/04-database.yaml -f k8s/05-backend.yaml -f k8s/06-frontend.yaml -f k8s/07-ingress.yaml
 kubectl rollout status deployment/mysql -n food-ordering --timeout=300s
 kubectl rollout status deployment/backend -n food-ordering --timeout=300s
 kubectl rollout status deployment/frontend -n food-ordering --timeout=120s
-kubectl get pods,svc,pvc,cm,secret,ingress -n food-ordering -o wide
+kubectl get pods,svc,pvc -n food-ordering -o wide
 ```
 
 ### 3. Access & Verify Application Connectivity
@@ -351,5 +358,8 @@ Observed transition: `inactive` (`P95 = 0.334s`) -> `pending` (`P95 = 1.684s–1
 - `screenshots/07-grafana-dashboard.png` — Grafana 4-panel dashboard
 - `screenshots/08-grafana-alert-firing.png` — Grafana alerting view (`1 firing`)
 - `screenshots/09-grafana-alert-rule-detail.png` — Alert rule evaluation details
+- `screenshots/10-k8s-resources-terminal.png` — Live terminal output (`kubectl get pods,svc,pvc -n food-ordering -o wide`)
+- `screenshots/11-mysql-food-orders-query.png` — Live MySQL query proving persisted rows in `food_orders`
+- `screenshots/12-grafana-alert-rule-firing-complete.png` — Complete Grafana alert rule view (rule name, P95 value, min-traffic condition, and `Firing` state)
 - `Set-B-Practical-Evidence.pdf` — Complete compiled practical evidence report
 
